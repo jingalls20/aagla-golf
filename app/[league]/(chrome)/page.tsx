@@ -50,16 +50,18 @@ export default async function StandingsPage({
   // whether every event happens to have a score.
   const offseason = isOffseason(seasons);
 
-  const [standings, events, scores, namedChampionId] = await Promise.all([
+  // The archive is only read between seasons, and when it is read it goes
+  // in with the rest rather than after them. It was a separate `await`
+  // below this block, which made the page wait for the standings and then
+  // wait again -- two round trips of its own, in series, for no reason:
+  // nothing here depends on anything else here.
+  const [standings, events, scores, namedChampionId, past] = await Promise.all([
     getStandings(league.id, year),
     getEvents(league.id, year),
     getSeasonScores(league.id, year),
     getSeasonChampionId(league.id, year),
+    offseason ? getRecapPast(league.id, year) : Promise.resolve(null),
   ]);
-
-  // Only the recap needs the chapter's whole archive, so it is only paid for
-  // between seasons rather than on every visit during one.
-  const past = offseason ? await getRecapPast(league.id, year) : null;
 
   const visibleStandings = showInactive
     ? standings

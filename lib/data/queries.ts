@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { computeStandings, NO_DROP, type DropRule } from '@/lib/domain/standings';
 import { handicapBreakdown, projectHandicap } from '@/lib/domain/handicap';
@@ -99,7 +100,31 @@ export function championIdsOf(
 }
 
 /** The Championship winner an admin named for a season, if any. */
-export async function getSeasonChampionId(
+/**
+ * Why so many of these are wrapped in React's `cache`.
+ *
+ * A page here is assembled from a layout and a page component that do not
+ * know about each other, and from data functions that call other data
+ * functions. They quite reasonably each ask for what they need -- and the
+ * same question was reaching the database several times per render.
+ *
+ * One Seattle page load, measured in Supabase's request log, issued
+ * thirteen round trips, of which the heaviest were duplicates: the full
+ * season's scores twice at ~220ms each, the event list twice at ~220ms and
+ * ~50ms, plus the chapter and its seasons twice over. The layout asks who
+ * the chapter is and what its seasons are; so does the page. `getStandings`
+ * asks for the events and the scores; so does the page that renders them.
+ *
+ * `cache` deduplicates within a single render pass and nothing beyond it:
+ * the second caller of the same arguments gets the first caller's promise
+ * rather than a second request, and the next visitor starts clean. So it
+ * makes pages faster without making any of them stale, which is the whole
+ * reason to reach for it here rather than for a real cache with a lifetime
+ * and an invalidation problem.
+ *
+ * Writes are untouched. Only reads are wrapped.
+ */
+export const getSeasonChampionId = cache(async function getSeasonChampionId(
   leagueId: string,
   year: number,
 ): Promise<string | null> {
@@ -113,7 +138,7 @@ export async function getSeasonChampionId(
   return (
     (data as { champion_player_id?: string | null } | null)?.champion_player_id ?? null
   );
-}
+});
 
 /**
  * The database could not be reached, as distinct from having nothing to say.
@@ -144,7 +169,7 @@ export class DatabaseUnavailableError extends Error {
  * reasons -- row-level security filters rows rather than erroring -- so any
  * error here means the round trip itself did not work.
  */
-export async function getLeagues(): Promise<League[]> {
+export const getLeagues = cache(async function getLeagues(): Promise<League[]> {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from('leagues')
@@ -152,10 +177,12 @@ export async function getLeagues(): Promise<League[]> {
     .order('name');
   if (error) throw new DatabaseUnavailableError(error.message);
   return (data ?? []) as unknown as League[];
-}
+});
 
 /** One chapter. Null means no such slug; throwing means we could not ask. */
-export async function getLeague(slug: string): Promise<League | null> {
+export const getLeague = cache(async function getLeague(
+  slug: string,
+): Promise<League | null> {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from('leagues')
@@ -166,7 +193,7 @@ export async function getLeague(slug: string): Promise<League | null> {
   // here is never "that chapter does not exist".
   if (error) throw new DatabaseUnavailableError(error.message);
   return (data as unknown as League) ?? null;
-}
+});
 
 export interface SeasonInfo {
   year: number;
@@ -184,7 +211,9 @@ export interface SeasonInfo {
  * year is still being played, and an admin needs a way to say which one the
  * app should open on. Falls back to the newest season if none is marked yet.
  */
-export async function getSeasons(leagueId: string): Promise<SeasonInfo[]> {
+export const getSeasons = cache(async function getSeasons(
+  leagueId: string,
+): Promise<SeasonInfo[]> {
   const supabase = await createClient();
   const { data } = await supabase
     .from('seasons')
@@ -206,7 +235,7 @@ export async function getSeasons(leagueId: string): Promise<SeasonInfo[]> {
     rows[0].isCurrent = true;
   }
   return rows;
-}
+});
 
 /** The current season's year, falling back to the newest season if unset. */
 export function currentYearOf(seasons: SeasonInfo[]): number | null {
@@ -227,7 +256,7 @@ export function isOffseason(seasons: SeasonInfo[]): boolean {
   return current?.isOffseason ?? false;
 }
 
-export async function getEvents(
+export const getEvents = cache(async function getEvents(
   leagueId: string,
   year?: number,
 ): Promise<LeagueEvent[]> {
@@ -259,10 +288,10 @@ export async function getEvents(
       year: Array.isArray(r.seasons) ? r.seasons[0].year : r.seasons.year,
     }))
     .filter((e) => year === undefined || e.year === year);
-}
+});
 
 /** Every score in a season, with player names attached. */
-export async function getSeasonScores(
+export const getSeasonScores = cache(async function getSeasonScores(
   leagueId: string,
   year: number,
 ): Promise<ScoreRow[]> {
@@ -302,7 +331,7 @@ export async function getSeasonScores(
         source: r.source as ScoreSource,
       };
     });
-}
+});
 
 /** Player fields as they arrive from a `players!inner(...)` embed, which
  *  PostgREST returns as an object for a to-one join but types as an array. */
@@ -362,7 +391,7 @@ async function getDropRule(leagueId: string, year: number): Promise<DropRule> {
   return { dropWorst: count, minResults: 2 };
 }
 
-export async function getStandings(
+export const getStandings = cache(async function getStandings(
   leagueId: string,
   year: number,
 ): Promise<StandingWithName[]> {
@@ -415,7 +444,7 @@ export async function getStandings(
     playerPhotoUrl: photoOf.get(r.playerId) ?? null,
     handicap: fsOf.get(r.playerId) ?? null,
   }));
-}
+});
 
 export interface HandicapRow {
   playerId: string;
@@ -451,7 +480,7 @@ export interface HandicapRow {
  * `year + 1`. When you are viewing a past season, the projection is that
  * season's own successor, not today's.
  */
-export async function getHandicaps(
+export const getHandicaps = cache(async function getHandicaps(
   leagueId: string,
   year: number,
 ): Promise<HandicapRow[]> {
@@ -569,9 +598,11 @@ export async function getHandicaps(
       };
     })
     .sort((a, b) => a.playerName.localeCompare(b.playerName));
-}
+});
 
-export async function getEventResults(eventId: string): Promise<ScoreRow[]> {
+export const getEventResults = cache(async function getEventResults(
+  eventId: string,
+): Promise<ScoreRow[]> {
   const supabase = await createClient();
   const { data } = await supabase
     .from('scores')
@@ -603,7 +634,7 @@ export async function getEventResults(eventId: string): Promise<ScoreRow[]> {
       };
     })
     .sort((a, b) => (a.place ?? 999) - (b.place ?? 999));
-}
+});
 
 export interface ChapterCareer {
   leagueId: string;
@@ -684,7 +715,7 @@ function mapHandicaps(rows: unknown[]): { year: number; fs: number }[] {
  * this client can see, so a sibling chapter the viewer has no access to simply
  * doesn't come back.
  */
-export async function getPlayerCareer(
+export const getPlayerCareer = cache(async function getPlayerCareer(
   leagueId: string,
   playerId: string,
 ): Promise<PlayerCareer | null> {
@@ -802,9 +833,9 @@ export async function getPlayerCareer(
     photoUrl: chapters.find((c) => c.photoUrl)?.photoUrl ?? null,
     chapters,
   };
-}
+});
 
-export async function getPlayers(leagueId: string) {
+export const getPlayers = cache(async function getPlayers(leagueId: string) {
   const supabase = await createClient();
   const { data } = await supabase
     .from('players')
@@ -818,4 +849,4 @@ export async function getPlayers(leagueId: string) {
     first_year: number | null;
     photo_url: string | null;
   }[];
-}
+});
